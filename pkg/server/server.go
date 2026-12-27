@@ -60,6 +60,16 @@ type Server struct {
 	AllowedEmailDomains  []string   // restrict logins to these email domains
 	APITokens            []APIToken // static bearer tokens for machine-to-machine creation
 
+	// API, when non-nil, enables the account-scoped REST API under /api/v1.
+	API *APIStore
+	// AdminPanel serves the admin panel under /admin; it requires API.
+	// AdminAllowedIPs (canonical CIDR, empty for any) restricts who can reach it.
+	AdminPanel      bool
+	AdminAllowedIPs []string
+
+	apiRate     *windowLimiter
+	adminLogins *windowLimiter
+
 	// URLs and CORS
 	CORSAllowOrigin  string
 	FrontendURL      string
@@ -188,6 +198,13 @@ func (y *Server) HTTPHandler() http.Handler {
 	mx.HandleFunc("/ready", y.readyHandler).Methods(http.MethodGet, http.MethodHead)
 	mx.HandleFunc("/version", y.versionHandler).Methods(http.MethodGet)
 	mx.HandleFunc("/logo", y.logoHandler).Methods(http.MethodGet)
+
+	if y.API != nil {
+		y.registerAPI(mx)
+		if y.AdminPanel {
+			y.registerAdmin(mx)
+		}
+	}
 
 	mx.PathPrefix("/").Handler(http.FileServer(http.Dir(y.AssetPath)))
 

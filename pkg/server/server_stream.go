@@ -40,6 +40,7 @@ func (y *Server) streamUpload(w http.ResponseWriter, r *http.Request) {
 
 	session, _ := y.getSession(r)
 	audit := y.newAuditor("file.uploaded", y.getRealClientIP(r), session)
+	caller := apiCallerFrom(r.Context())
 
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaType != "application/octet-stream" {
@@ -67,17 +68,18 @@ func (y *Server) streamUpload(w http.ResponseWriter, r *http.Request) {
 	requireAuth := r.Header.Get("X-Urlx-RequireAuth") == "true"
 	receipt := r.Header.Get("X-Urlx-Receipt") == "true"
 
-	if !y.checkCreationPolicy(w, creationPolicy{
+	policy := creationPolicy{
 		expiration:  expiration,
 		oneTime:     oneTime,
 		requireAuth: requireAuth,
 		receipt:     receipt,
-	}, audit) {
+	}
+	if !y.checkCreationPolicy(w, policy, audit) || !checkAccountPolicy(w, caller, policy, audit) {
 		return
 	}
 
 	// Reject early if Content-Length exceeds limit
-	maxFileSize := y.effectiveMaxFileSize()
+	maxFileSize := accountMaxBytes(caller, y.effectiveMaxFileSize())
 	if maxFileSize > 0 && r.ContentLength > maxFileSize {
 		audit.failure("file too large")
 		jsonError(w, http.StatusRequestEntityTooLarge, "File too large")
@@ -112,6 +114,12 @@ func (y *Server) streamUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	audit.setSecretID(key)
+
+	commit, release, ok := y.reserveLink(w, caller, key, WebhookKindFile, oneTime, expiration, audit)
+	if !ok {
+		return
+	}
+	defer release()
 
 	// Store the receipt before the file: if it fails the request aborts
 	// without leaving a file that silently lacks its requested receipt.
@@ -160,9 +168,11 @@ func (y *Server) streamUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	commit()
+
 	audit.success(withOneTime(oneTime), withExpiration(expiration), withRequireAuth(requireAuth))
 	y.webhookCreated(key, WebhookKindFile, oneTime, expiration)
-	y.writeJSON(w, http.StatusOK, response)
+	y.writeCreated(w, r, key, WebhookKindFile, response)
 }
 
 // streamDownload serves the encrypted file as a binary stream.
@@ -187,6 +197,10 @@ func (y *Server) streamDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isOneTime := secret.OneTime
+	// A one-time file is spent from here on, whether or not delivery succeeds.
+	if isOneTime {
+		y.linkViewed(key)
+	}
 
 	// Delete claimed files even when delivery fails; they can no longer be retrieved.
 	// Metadata was already deleted above (before file load) to prevent replay.
@@ -243,6 +257,7 @@ func (y *Server) streamDownload(w http.ResponseWriter, r *http.Request) {
 
 	audit.success(withOneTime(isOneTime), withRequireAuth(secret.RequireAuth))
 	y.markReceiptViewed(key)
+	y.linkViewed(key)
 	y.webhookViewed(key, WebhookKindFile, isOneTime)
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/mehrabiyan/urlx/pkg/server"
 	"github.com/mehrabiyan/urlx/pkg/urlx"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
 )
@@ -33,6 +34,15 @@ func main() {
 		}
 		logger.Info("Health check passed")
 		os.Exit(0)
+	}
+
+	// Read from the command line only: as an environment variable it would
+	// reset the credentials on every restart.
+	if username, _ := pflag.CommandLine.GetString("create-admin"); username != "" {
+		if err := createAdmin(os.Stdout, username); err != nil {
+			logger.Fatal("failed to create admin", zap.Error(err))
+		}
+		return
 	}
 
 	registry := setupRegistry()
@@ -98,6 +108,13 @@ func main() {
 		}
 	}
 
+	apiStore, err := setupAPIStore(logger)
+	if err != nil {
+		logger.Fatal("failed to set up API", zap.Error(err))
+	}
+	// Already checked by validateFlags.
+	adminAllowedIPs, _ := server.ParseIPAllowlist(getStringSliceCSV("admin-allowed-ips"))
+
 	cert := viper.GetString("tls-cert")
 	key := viper.GetString("tls-key")
 	quit := make(chan os.Signal, 1)
@@ -138,6 +155,10 @@ func main() {
 		AllowedEmailDomains:  getStringSliceCSV("oidc-allowed-domains"),
 		APITokens:            apiTokens,
 
+		API:             apiStore,
+		AdminPanel:      viper.GetBool("admin-panel"),
+		AdminAllowedIPs: adminAllowedIPs,
+
 		CORSAllowOrigin:  viper.GetString("cors-allow-origin"),
 		FrontendURL:      viper.GetString("frontend-url"),
 		PrivacyNoticeURL: viper.GetString("privacy-notice-url"),
@@ -166,6 +187,10 @@ func main() {
 	// monitor only makes that visible in the logs.
 	if licenseStatus.Valid {
 		go server.StartLicenseExpiryMonitor(cleanupCtx, licenseStatus, time.Hour, logger)
+	}
+	if apiStore != nil {
+		retention := time.Duration(viper.GetInt("api-retention-days")) * 24 * time.Hour
+		go server.StartAPIRetention(cleanupCtx, apiStore, retention, logger)
 	}
 	if fileStore != nil && !viper.GetBool("disable-file-cleanup") {
 		if ds, ok := fileStore.(*server.DiskFileStore); ok {
@@ -225,6 +250,11 @@ func main() {
 	}
 	if webhooks != nil {
 		webhooks.Stop()
+	}
+	if apiStore != nil {
+		if err := apiStore.Close(); err != nil {
+			logger.Error("failed to close API database", zap.Error(err))
+		}
 	}
 	if err := auditLogger.Sync(); err != nil {
 		logger.Error("failed to flush audit log on shutdown", zap.Error(err))

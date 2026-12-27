@@ -15,6 +15,8 @@ import (
 func (y *Server) createSecret(w http.ResponseWriter, request *http.Request) {
 	session, _ := y.getSession(request)
 	audit := y.newAuditor("secret.created", y.getRealClientIP(request), session)
+	caller := apiCallerFrom(request.Context())
+	maxLength := int(accountMaxBytes(caller, int64(y.MaxLength)))
 
 	// Cap the body so an oversized message is rejected before it is buffered,
 	// rather than after, by the MaxLength check below.
@@ -36,16 +38,17 @@ func (y *Server) createSecret(w http.ResponseWriter, request *http.Request) {
 	}
 	s := body.Secret
 
-	if !y.checkCreationPolicy(w, creationPolicy{
+	policy := creationPolicy{
 		expiration:  s.Expiration,
 		oneTime:     s.OneTime,
 		requireAuth: s.RequireAuth,
 		receipt:     body.Receipt,
-	}, audit) {
+	}
+	if !y.checkCreationPolicy(w, policy, audit) || !checkAccountPolicy(w, caller, policy, audit) {
 		return
 	}
 
-	if len(s.Message) > y.MaxLength {
+	if len(s.Message) > maxLength {
 		audit.failure("message too long")
 		jsonError(w, http.StatusBadRequest, "The encrypted message is too long")
 		return
@@ -65,6 +68,12 @@ func (y *Server) createSecret(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	audit.setSecretID(key)
+
+	commit, release, ok := y.reserveLink(w, caller, key, WebhookKindSecret, s.OneTime, s.Expiration, audit)
+	if !ok {
+		return
+	}
+	defer release()
 
 	// Store the receipt before the secret: if it fails the request aborts
 	// without leaving a secret that silently lacks its requested receipt.
@@ -88,9 +97,11 @@ func (y *Server) createSecret(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 
+	commit()
+
 	audit.success(withOneTime(s.OneTime), withExpiration(s.Expiration), withRequireAuth(s.RequireAuth))
 	y.webhookCreated(key, WebhookKindSecret, s.OneTime, s.Expiration)
-	y.writeJSON(w, http.StatusOK, response)
+	y.writeCreated(w, request, key, WebhookKindSecret, response)
 }
 
 // getSecret returns a secret, consuming it when it is one-time.
@@ -112,6 +123,7 @@ func (y *Server) getSecret(w http.ResponseWriter, request *http.Request) {
 	// Logging after a write failure would record the wrong outcome.
 	audit.success(withOneTime(secret.OneTime), withRequireAuth(secret.RequireAuth))
 	y.markReceiptViewed(secretKey)
+	y.linkViewed(secretKey)
 	y.webhookViewed(secretKey, WebhookKindSecret, secret.OneTime)
 	y.writeJSON(w, http.StatusOK, secret)
 }
@@ -187,6 +199,7 @@ func (y *Server) deleteSecretHandler(keyPrefix, auditEvent string, deleteBlob bo
 		}
 
 		audit.success()
+		y.linkRevoked(key)
 		y.webhookDeleted(key)
 		w.WriteHeader(http.StatusNoContent)
 	}

@@ -128,6 +128,11 @@ func init() {
 	pflag.String("webhook-url", "", "URL receiving webhook notifications for secret and request lifecycle events (created, viewed, fulfilled, expired); requires a valid license")
 	pflag.String("webhook-secret", "", "HMAC-SHA256 key used to sign webhook payloads (X-Urlx-Signature header)")
 	pflag.Bool("disable-read-receipts", false, "disable the read receipt feature (enabled by default with a valid license)")
+	pflag.String("api-db", "", "path to the SQLite database holding API accounts and tokens; enables the REST API under /api/v1")
+	pflag.Bool("admin-panel", false, "serve the API admin panel under /admin (requires --api-db)")
+	pflag.StringSlice("admin-allowed-ips", []string{}, "IP addresses or CIDR blocks allowed to reach /admin (comma-separated; empty allows any)")
+	pflag.Int("api-retention-days", 90, "days to keep API link metadata after a link ends, and admin audit entries (minimum 31)")
+	pflag.String("create-admin", "", "create the named panel admin, or reset their password and authenticator, print the credentials and exit (requires --api-db)")
 	pflag.CommandLine.AddGoFlag(&flag.Flag{Name: "log-level", Usage: "Log level", Value: &logLevel})
 
 	for _, section := range licenseFlagSections {
