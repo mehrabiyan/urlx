@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"regexp"
@@ -120,6 +121,21 @@ func validateFlags(license server.LicenseStatus, logger *zap.Logger) error {
 	if viper.GetString("webhook-secret") != "" && viper.GetString("webhook-url") == "" {
 		return errors.New("--webhook-secret is set but --webhook-url is not")
 	}
+	if viper.GetBool("admin-panel") && viper.GetString("api-db") == "" {
+		return errors.New("--admin-panel requires --api-db")
+	}
+	if viper.GetString("api-db") != "" {
+		// Monthly quotas are counted from link metadata, so it must outlive the month.
+		if days := viper.GetInt("api-retention-days"); days < 31 {
+			return errors.New("--api-retention-days must be at least 31")
+		}
+		if _, err := server.ParseIPAllowlist(getStringSliceCSV("admin-allowed-ips")); err != nil {
+			return fmt.Errorf("invalid --admin-allowed-ips: %w", err)
+		}
+		if len(getStringSliceCSV("trusted-proxies")) == 0 {
+			logger.Warn("--trusted-proxies is not set: API and admin IP limits use the connecting address, which is the proxy's if urlx runs behind one")
+		}
+	}
 	if viper.GetString("oidc-issuer") != "" && !viper.GetBool("oidc-require-verified-email") {
 		logger.Warn("OIDC email verification disabled: trusting provider email assertions without verification; restrict provider application access and ensure email attributes are trustworthy",
 			zap.Bool("email_domain_restrictions", len(getStringSliceCSV("oidc-allowed-domains")) > 0))
@@ -181,6 +197,48 @@ func setupOIDC(logger *zap.Logger, license server.LicenseStatus) (rp.RelyingPart
 	)
 
 	return provider, server.NewCookieCodec(viper.GetString("oidc-session-key")), nil
+}
+
+// createAdmin implements --create-admin: it stores fresh credentials for the
+// admin and prints them, the only time they are visible.
+func createAdmin(out io.Writer, username string) error {
+	path := viper.GetString("api-db")
+	if path == "" {
+		return errors.New("--create-admin requires --api-db")
+	}
+	store, err := server.OpenAPIStore(path)
+	if err != nil {
+		return fmt.Errorf("open --api-db: %w", err)
+	}
+	defer store.Close()
+	c, err := store.ResetAdmin(username)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, `Admin credentials (shown once, store them now):
+
+  Username:      %s
+  Password:      %s
+  Authenticator: %s
+
+Add the authenticator key to your app by hand, or use this link:
+  %s
+`, c.Username, c.Password, c.TOTPSecret, c.TOTPURI)
+	return err
+}
+
+// setupAPIStore opens the API database, or returns nil when the API is off.
+func setupAPIStore(logger *zap.Logger) (*server.APIStore, error) {
+	path := viper.GetString("api-db")
+	if path == "" {
+		return nil, nil
+	}
+	store, err := server.OpenAPIStore(path)
+	if err != nil {
+		return nil, fmt.Errorf("open --api-db: %w", err)
+	}
+	logger.Info("API enabled", zap.String("api-db", path), zap.Bool("admin-panel", viper.GetBool("admin-panel")))
+	return store, nil
 }
 
 // resolveAPITokens parses --api-token and enforces that tokens are only

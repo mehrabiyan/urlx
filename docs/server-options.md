@@ -206,6 +206,20 @@ See [OpenID Connect](./openid-connect) for provider-specific setup and multi-ins
 
 ---
 
+## API and admin panel
+
+| Flag | Env var | Default | Description |
+|------|---------|---------|-------------|
+| `--api-db` | `API_DB` | — | SQLite database for API accounts and tokens; enables `/api/v1` |
+| `--admin-panel` | `ADMIN_PANEL` | `false` | Serve the admin panel at `/admin` (requires `--api-db`) |
+| `--admin-allowed-ips` | `ADMIN_ALLOWED_IPS` | — | Comma-separated addresses or CIDR blocks that may reach `/admin` |
+| `--api-retention-days` | `API_RETENTION_DAYS` | `90` | Days to keep link metadata after a link ends, and admin audit entries (minimum 31) |
+| `--create-admin` | *(flag only)* | — | Create or reset a panel admin, print the credentials and exit |
+
+See [API and Admin Panel](./api).
+
+---
+
 ## Branding *(requires license key)*
 
 | Flag | Env var | Default | Description |
